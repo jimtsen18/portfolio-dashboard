@@ -1024,6 +1024,39 @@ export default function App() {
     return { bySym, byMarket };
   }, [trades, positions, rawPositions, period, yearFilter, usdTwd]);
 
+  // ── 累計已實現收益（全部期間：FIFO 賣出資本利得 + 已除息股息，TWD）──────────
+  const cumRealized = useMemo(() => {
+    buildPositions(trades); // 重算以取得最新的 FIFO 賣出成本表
+    const fifo = buildPositions._fifoCostMap || {};
+    const capBy = {}, divBy = {};
+    trades.filter(t => t.type==="sell").forEach(t => {
+      const g = toTWD(t.shares*t.price - (t.fee||0) - (fifo[t.id]||0), t.market, usdTwd);
+      const k = t.date.slice(0,7); capBy[k] = (capBy[k]||0) + g;
+    });
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
+    dividends.filter(d => d.date <= todayStr).forEach(d => {
+      const v = toTWD(d.totalAmount??(d.amount*(d.shares||1)), d.market, usdTwd);
+      const k = d.date.slice(0,7); divBy[k] = (divBy[k]||0) + v;
+    });
+    const keys = [...Object.keys(capBy), ...Object.keys(divBy)].sort();
+    if (!keys.length) return { data:[], cap:0, div:0, total:0 };
+    // 補齊第一筆紀錄到本月之間的每個月份，讓時間軸連續
+    const months = [];
+    let [y, m] = keys[0].split("-").map(Number);
+    const endKey = todayStr.slice(0,7);
+    while (`${y}-${String(m).padStart(2,"0")}` <= endKey) {
+      months.push(`${y}-${String(m).padStart(2,"0")}`);
+      if (++m > 12) { m = 1; y++; }
+    }
+    let c = 0, dv = 0;
+    const data = months.map(k => {
+      c += capBy[k]||0; dv += divBy[k]||0;
+      return { month:k, value:Math.round(c+dv), cap:Math.round(c), div:Math.round(dv) };
+    });
+    return { data, cap:Math.round(c), div:Math.round(dv), total:Math.round(c+dv) };
+  }, [trades, dividends, usdTwd]);
+
   // ── Sorted positions ──────────────────────────────────────────────────────
   const sortedPositions = useMemo(() => {
     const active = positions.filter(p => p.shares > 0);
@@ -1553,26 +1586,25 @@ export default function App() {
           </div>
 
 
-          {/* Bar: monthly dividends */}
+          {/* Line: cumulative realized income (capital gains + dividends) */}
           <div style={{ background:"#1a1f2e", border:"1px solid #2a3045", borderRadius:12, padding:20 }}>
-            <div style={{ color:"#8892a8", fontSize:12, marginBottom:12 }}>月度股息收入趨勢（{activePeriodLabel}，TWD）</div>
-            <ResponsiveContainer width="100%" height={180}>
-              <BarChart data={monthlyDivData} margin={{ top:4, right:16, left:0, bottom:0 }}>
+            <div style={{ color:"#8892a8", fontSize:12, marginBottom:4 }}>累計已實現收益（資本利得＋股息，全部期間，TWD）</div>
+            <div style={{ color:cumRealized.total>=0?"#a78bfa":"#f87171", fontWeight:800, fontSize:20, fontVariantNumeric:"tabular-nums", marginBottom:8 }}>
+              {"NT$"+fmtSign(cumRealized.total)}
+            </div>
+            <ResponsiveContainer width="100%" height={160}>
+              <LineChart data={cumRealized.data} margin={{ top:4, right:16, left:0, bottom:0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e2535" />
-                <XAxis dataKey="month" tick={{ fill:"#6b7a99", fontSize:10 }} />
+                <XAxis dataKey="month" tick={{ fill:"#6b7a99", fontSize:10 }} minTickGap={24} />
                 <YAxis tick={{ fill:"#6b7a99", fontSize:10 }} tickFormatter={v=>"NT$"+v} />
                 <Tooltip content={<CustomTooltip />} />
-                <Bar dataKey="value" name="股息" fill="#34d399" radius={[4,4,0,0]} />
-              </BarChart>
+                <Line type="monotone" dataKey="value" name="累計已實現收益" stroke="#a78bfa" strokeWidth={2} dot={false} />
+              </LineChart>
             </ResponsiveContainer>
-            {monthlyDivData.length > 0 && (
-              <div style={{ marginTop:10, display:"flex", justifyContent:"flex-end", alignItems:"center", gap:6 }}>
-                <span style={{ color:"#6b7a99", fontSize:11 }}>月均股息</span>
-                <span style={{ color:"#34d399", fontWeight:700, fontSize:13 }}>
-                  {"NT$"+fmt(Math.round(monthlyDivData.reduce((s,m)=>s+m.value,0)/monthlyDivData.length))}
-                </span>
-              </div>
-            )}
+            <div style={{ marginTop:10, display:"flex", justifyContent:"flex-end", alignItems:"center", gap:14, flexWrap:"wrap" }}>
+              <span style={{ color:"#6b7a99", fontSize:11 }}>資本利得 <span style={{ color:cumRealized.cap>=0?"#a78bfa":"#f87171", fontWeight:700, fontSize:13 }}>{"NT$"+fmtSign(cumRealized.cap)}</span></span>
+              <span style={{ color:"#6b7a99", fontSize:11 }}>股息 <span style={{ color:"#34d399", fontWeight:700, fontSize:13 }}>{"NT$"+fmt(cumRealized.div)}</span></span>
+            </div>
           </div>
 
           {/* Donut: cost basis TW vs US */}
@@ -1985,7 +2017,7 @@ export default function App() {
           </div>
 
           {/* ── Per-symbol dividend breakdown: donut + ranked list ── */}
-          <div style={{ display:"grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap:20, marginBottom:20 }}>
+          <div style={{ display:"grid", gridTemplateColumns: isMobile ? "1fr" : "repeat(3,1fr)", gap:20, marginBottom:20 }}>
             {/* Donut chart */}
             <div style={{ background:"#1a1f2e", border:"1px solid #2a3045", borderRadius:12, padding:20 }}>
               <div style={{ color:"#8892a8", fontSize:12, marginBottom:12 }}>
@@ -2067,6 +2099,28 @@ export default function App() {
                 </div>
               ) : (
                 <div style={{ color:"#4a5568", fontSize:12, textAlign:"center", marginTop:80 }}>此期間無股息紀錄</div>
+              )}
+            </div>
+
+            {/* Monthly dividend trend */}
+            <div style={{ background:"#1a1f2e", border:"1px solid #2a3045", borderRadius:12, padding:20 }}>
+              <div style={{ color:"#8892a8", fontSize:12, marginBottom:12 }}>月度股息收入趨勢（{activePeriodLabel}，TWD）</div>
+              <ResponsiveContainer width="100%" height={180}>
+                <BarChart data={monthlyDivData} margin={{ top:4, right:16, left:0, bottom:0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1e2535" />
+                  <XAxis dataKey="month" tick={{ fill:"#6b7a99", fontSize:10 }} />
+                  <YAxis tick={{ fill:"#6b7a99", fontSize:10 }} tickFormatter={v=>"NT$"+v} />
+                  <Tooltip content={<CustomTooltip />} />
+                  <Bar dataKey="value" name="股息" fill="#34d399" radius={[4,4,0,0]} />
+                </BarChart>
+              </ResponsiveContainer>
+              {monthlyDivData.length > 0 && (
+                <div style={{ marginTop:10, display:"flex", justifyContent:"flex-end", alignItems:"center", gap:6 }}>
+                  <span style={{ color:"#6b7a99", fontSize:11 }}>月均股息</span>
+                  <span style={{ color:"#34d399", fontWeight:700, fontSize:13 }}>
+                    {"NT$"+fmt(Math.round(monthlyDivData.reduce((s,m)=>s+m.value,0)/monthlyDivData.length))}
+                  </span>
+                </div>
               )}
             </div>
           </div>
