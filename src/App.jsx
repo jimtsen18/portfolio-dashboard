@@ -1005,6 +1005,25 @@ export default function App() {
     return { ...pos, price, wac, marketValue, unrealized, roi, valueInTWD, unrealTWD, realTWD };
   }), [rawPositions, prices]);
 
+  const periodDivBySym = (sym) => filterByPeriod(dividends, period, yearFilter)
+    .filter(d => d.symbol===sym)
+    .reduce((s,d) => s + toTWD(d.totalAmount??(d.amount*(d.shares||1)), d.market, usdTwd), 0);
+
+  // ── 期間已實現資本利得（依所選期間的賣出交易，按標的／市場彙總，TWD）────────
+  const periodCap = useMemo(() => {
+    const bySym = {}, byMarket = { TW:0, US:0 };
+    filterByPeriod(trades.filter(t => t.type==="sell"), period, yearFilter).forEach(t => {
+      const pos = positions.find(p => p.symbol===t.symbol);
+      const rawPos = rawPositions.find(p => p.symbol===t.symbol);
+      const wac = (pos?.wac > 0) ? pos.wac : (rawPos?.peakWac || rawPos?.wac || 0);
+      if (!wac) return;
+      const g = toTWD(t.shares*t.price - (t.fee||0) - wac*t.shares, t.market, usdTwd);
+      bySym[t.symbol] = (bySym[t.symbol]||0) + g;
+      byMarket[t.market==="US"?"US":"TW"] += g;
+    });
+    return { bySym, byMarket };
+  }, [trades, positions, rawPositions, period, yearFilter, usdTwd]);
+
   // ── Sorted positions ──────────────────────────────────────────────────────
   const sortedPositions = useMemo(() => {
     const active = positions.filter(p => p.shares > 0);
@@ -1018,11 +1037,13 @@ export default function App() {
         return a.symbol.localeCompare(b.symbol);
       });
     }
+    const periodReal = (p) => (periodCap.bySym[p.symbol]||0) + periodDivBySym(p.symbol);
     return [...active].sort((a, b) => {
       if (col === "symbol") return d * a.symbol.localeCompare(b.symbol);
+      if (col === "realTWD") return d * (periodReal(a) - periodReal(b));
       return d * (a[col] - b[col]);
     });
-  }, [positions, posSort]);
+  }, [positions, posSort, periodCap, dividends, period, yearFilter, usdTwd]);
 
   // ── KPI aggregates ────────────────────────────────────────────────────────
   const twPos       = positions.filter(p => p.market==="TW" && p.shares>0);
@@ -1046,13 +1067,7 @@ export default function App() {
   const filteredDivs      = filterByPeriod(dividends, period, yearFilter);
   const divIncome         = filteredDivs.reduce((s,d) => s + toTWD(d.totalAmount, d.market, usdTwd), 0);
   const filteredSells     = filterByPeriod(trades.filter(t => t.type==="sell"), period, yearFilter);
-  const realizedInPeriod  = filteredSells.reduce((s, t) => {
-    const pos = positions.find(p => p.symbol===t.symbol);
-    const rawPos = rawPositions.find(p => p.symbol===t.symbol);
-    const wac = (pos?.wac > 0) ? pos.wac : (rawPos?.peakWac || rawPos?.wac || 0);
-    if (!wac) return s;
-    return s + toTWD(t.shares*t.price - (t.fee||0) - wac*t.shares, t.market, usdTwd);
-  }, 0);
+  const realizedInPeriod  = periodCap.byMarket.TW + periodCap.byMarket.US;
   const periodCapGain = realizedInPeriod + totalUnreal;
 
   // ── Dynamic year list ─────────────────────────────────────────────────────
@@ -1674,7 +1689,7 @@ export default function App() {
                       {showSep(sortedPositions, i) && (() => {
                         const usPos = sortedPositions.filter(p=>p.market==="US");
                         const usUnreal = usPos.reduce((s,p)=>s+p.unrealTWD,0);
-                        const usReal   = usPos.reduce((s,p)=>s+p.realTWD,0) + filteredDivs.filter(d=>d.market==="US").reduce((s,d)=>s+toTWD(d.totalAmount??(d.amount*(d.shares||1)),d.market,usdTwd),0);
+                        const usReal   = periodCap.byMarket.US + filteredDivs.filter(d=>d.market==="US").reduce((s,d)=>s+toTWD(d.totalAmount??(d.amount*(d.shares||1)),d.market,usdTwd),0);
                         const usCost   = usPos.reduce((s,p)=>s+toTWD(p.totalBuyCost,p.market,usdTwd),0);
                         const usRoi    = usCost>0 ? (usPos.reduce((s,p)=>s+p.unrealized*usdTwd,0)/usCost*100) : 0;
                         return (
@@ -1698,7 +1713,7 @@ export default function App() {
                       {posSort.col==="category" && i===0 && (() => {
                         const twPos = sortedPositions.filter(p=>p.market==="TW");
                         const twUnreal = twPos.reduce((s,p)=>s+p.unrealTWD,0);
-                        const twReal   = twPos.reduce((s,p)=>s+p.realTWD,0) + filteredDivs.filter(d=>d.market==="TW").reduce((s,d)=>s+toTWD(d.totalAmount??(d.amount*(d.shares||1)),d.market,usdTwd),0);
+                        const twReal   = periodCap.byMarket.TW + filteredDivs.filter(d=>d.market==="TW").reduce((s,d)=>s+toTWD(d.totalAmount??(d.amount*(d.shares||1)),d.market,usdTwd),0);
                         const twCost   = twPos.reduce((s,p)=>s+p.totalBuyCost,0);
                         const twRoi    = twCost>0 ? (twPos.reduce((s,p)=>s+p.unrealized,0)/twCost*100) : 0;
                         return (
@@ -1750,7 +1765,7 @@ export default function App() {
                         </td>
                         {(() => {
                           const symDiv = filteredDivs.filter(d=>d.symbol===p.symbol).reduce((s,d)=>s+toTWD(d.totalAmount??(d.amount*(d.shares||1)),d.market,usdTwd),0);
-                          const realAndDiv = (p.realTWD||0) + symDiv;
+                          const realAndDiv = (periodCap.bySym[p.symbol]||0) + symDiv;
                           return (
                             <td style={{ padding:"11px 14px", textAlign:"right", color:realAndDiv>=0?"#a78bfa":"#f87171", fontWeight:600 }}>
                               {realAndDiv!==0 ? "NT$"+fmtSign(Math.round(realAndDiv)) : <span style={{ color:"#2a3045" }}>—</span>}
