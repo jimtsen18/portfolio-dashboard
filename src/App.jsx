@@ -194,7 +194,13 @@ const filterByPeriod = (items, period, yearFilter = null) => {
   }
   if (period.label === "ALL") return items;
   const cutoff = period.label === "YTD" ? ytdStart() : daysAgo(period.days);
-  return items.filter(i => new Date(i.date) >= cutoff);
+  // 以 date（除息日／交易日）為準，並加上結束日界線，避免未來日期被算進當期
+  // YTD：到今年 12/31；其餘滾動區間：到今天
+  const now = new Date();
+  const endStr = period.label === "YTD"
+    ? `${now.getFullYear()}-12-31`
+    : `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
+  return items.filter(i => new Date(i.date) >= cutoff && i.date <= endStr);
 };
 
 const groupByMonth = (items) => {
