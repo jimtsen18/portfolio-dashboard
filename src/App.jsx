@@ -1016,13 +1016,15 @@ export default function App() {
       const pos = positions.find(p => p.symbol===t.symbol);
       const rawPos = rawPositions.find(p => p.symbol===t.symbol);
       const wac = (pos?.wac > 0) ? pos.wac : (rawPos?.peakWac || rawPos?.wac || 0);
-      if (!wac) return;
-      const g = toTWD(t.shares*t.price - (t.fee||0) - wac*t.shares, t.market, usdTwd);
+      // 賣出成本以 FIFO 為準（與持倉表、交易明細、累計收益一致），缺資料才退回加權均價
+      const fifoCost = fifoCostMap[t.id] ?? (wac * t.shares);
+      if (!fifoCost) return;
+      const g = toTWD(t.shares*t.price - (t.fee||0) - fifoCost, t.market, usdTwd);
       bySym[t.symbol] = (bySym[t.symbol]||0) + g;
       byMarket[t.market==="US"?"US":"TW"] += g;
     });
     return { bySym, byMarket };
-  }, [trades, positions, rawPositions, period, yearFilter, usdTwd]);
+  }, [trades, positions, rawPositions, fifoCostMap, period, yearFilter, usdTwd]);
 
   // ── 累計已實現收益（全部期間：FIFO 賣出資本利得 + 已除息股息，TWD）──────────
   const cumRealized = useMemo(() => {
@@ -1138,8 +1140,8 @@ export default function App() {
     filterByPeriod(trades.filter(t => t.type==="sell"), period, yearFilter).forEach(t => {
       const k = t.date.slice(0,7);
       const pos = positions.find(p => p.symbol===t.symbol);
-      const wac = pos ? pos.wac : 0;
-      map[k] = (map[k]||0) + toTWD(t.shares*t.price - (t.fee||0) - wac*t.shares, t.market, usdTwd);
+      const cost = fifoCostMap[t.id] ?? ((pos ? pos.wac : 0) * t.shares);
+      map[k] = (map[k]||0) + toTWD(t.shares*t.price - (t.fee||0) - cost, t.market, usdTwd);
     });
     return Object.entries(map).sort(([a],[b]) => a.localeCompare(b)).map(([k,v]) => ({ month:k, value:Math.round(v) }));
   })();
@@ -1839,9 +1841,9 @@ export default function App() {
                 let totalGain = 0, totalCost = 0;
                 filteredSells.forEach(t => {
                   const pos = rawPositions.find(p=>p.symbol===t.symbol);
-                  const wac = pos ? pos.wac : 0;
-                  if (wac <= 0) return;
-                  const cost = toTWD(wac * t.shares, t.market, usdTwd);
+                  const rawCost = fifoCostMap[t.id] ?? ((pos ? pos.wac : 0) * t.shares);
+                  if (rawCost <= 0) return;
+                  const cost = toTWD(rawCost, t.market, usdTwd);
                   const gain = toTWD((t.shares*(t.price||0))-(t.fee||0), t.market, usdTwd) - cost;
                   totalGain += gain;
                   totalCost += cost;
